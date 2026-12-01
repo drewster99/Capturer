@@ -16,19 +16,28 @@ import UIKit
 public struct CapturePreviewView: UIViewRepresentable {
     public let captureBody: CaptureBody
     public var videoGravity: AVLayerVideoGravity
+    /// Told whether the layer is showing live video from its session
+    /// (`AVCaptureVideoPreviewLayer.isPreviewing`): once with the layer's state as the view is
+    /// made, then at every change, in order, on the main actor. A stopped or interrupted session,
+    /// and a started one whose first frame the layer has not drawn yet, are `false`; a host that
+    /// covers the preview while its session restarts lifts its cover on `true`.
+    public var onPreviewingChange: (@MainActor (Bool) -> Void)?
 
     public init(
         captureBody: CaptureBody,
-        videoGravity: AVLayerVideoGravity = .resizeAspectFill
+        videoGravity: AVLayerVideoGravity = .resizeAspectFill,
+        onPreviewingChange: (@MainActor (Bool) -> Void)? = nil
     ) {
         self.captureBody = captureBody
         self.videoGravity = videoGravity
+        self.onPreviewingChange = onPreviewingChange
     }
 
     public func makeUIView(context: Context) -> _CapturePreviewUIView {
         let view = _CapturePreviewUIView()
         view.previewLayer.session = captureBody.session
         view.previewLayer.videoGravity = videoGravity
+        context.coordinator.onPreviewingChange = onPreviewingChange
         context.coordinator.attach(view: view, session: captureBody.session)
         return view
     }
@@ -37,6 +46,8 @@ public struct CapturePreviewView: UIViewRepresentable {
         if uiView.previewLayer.videoGravity != videoGravity {
             uiView.previewLayer.videoGravity = videoGravity
         }
+        // The host's closure may have been made again with the view's new state.
+        context.coordinator.onPreviewingChange = onPreviewingChange
     }
 
     public static func dismantleUIView(_ uiView: _CapturePreviewUIView, coordinator: Coordinator) {
@@ -52,6 +63,10 @@ public struct CapturePreviewView: UIViewRepresentable {
         private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
         private var rotationObservation: NSKeyValueObservation?
         private var inputsObservation: NSKeyValueObservation?
+        private var previewingObservation: NSKeyValueObservation?
+        /// What the host was last told; nil until it has been told anything.
+        private var reportedPreviewing: Bool?
+        var onPreviewingChange: (@MainActor (Bool) -> Void)?
 
         /// Identifies the current attachment, so a device lookup still in flight when the
         /// view is detached (or re-attached) is discarded rather than wiring a stale
@@ -62,6 +77,16 @@ public struct CapturePreviewView: UIViewRepresentable {
             self.view = view
             self.session = session
             wiringGeneration &+= 1
+            reportedPreviewing = nil
+            reportPreviewing()
+            // The layer changes the property on a thread of its own choosing. `DispatchQueue.main`
+            // rather than a Task: it keeps the reports in the order the changes happened, and the
+            // value is read on arrival, so a host is never told a state the layer has left.
+            previewingObservation = view.previewLayer.observe(\.isPreviewing, options: []) { [weak self] _, _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.reportPreviewing() }
+                }
+            }
             wireRotationIfPossible()
             inputsObservation = session.observe(
                 \.inputs,
@@ -79,9 +104,20 @@ public struct CapturePreviewView: UIViewRepresentable {
             rotationObservation = nil
             inputsObservation?.invalidate()
             inputsObservation = nil
+            previewingObservation?.invalidate()
+            previewingObservation = nil
             rotationCoordinator = nil
             session = nil
             view = nil
+        }
+
+        /// Tells the host the layer's state where it differs from what it was last told.
+        private func reportPreviewing() {
+            guard let view else { return }
+            let isPreviewing = view.previewLayer.isPreviewing
+            guard isPreviewing != reportedPreviewing else { return }
+            reportedPreviewing = isPreviewing
+            onPreviewingChange?(isPreviewing)
         }
 
         private func wireRotationIfPossible() {
