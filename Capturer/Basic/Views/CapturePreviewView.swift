@@ -78,13 +78,18 @@ public struct CapturePreviewView: UIViewRepresentable {
             self.session = session
             wiringGeneration &+= 1
             reportedPreviewing = nil
-            reportPreviewing()
-            // The layer changes the property on a thread of its own choosing. `DispatchQueue.main`
-            // rather than a Task: it keeps the reports in the order the changes happened, and the
-            // value is read on arrival, so a host is never told a state the layer has left.
-            previewingObservation = view.previewLayer.observe(\.isPreviewing, options: []) { [weak self] _, _ in
+            report(previewing: view.previewLayer.isPreviewing)
+            let generation = wiringGeneration
+            // The layer changes the property on a thread of its own choosing. Each change's own
+            // new value is taken as it is delivered and forwarded, in the order the changes
+            // happened (`DispatchQueue.main` rather than a Task keeps that order). Read on arrival
+            // instead, a quick stop and restart whose two changes both reached the main queue
+            // after the restart read "previewing" twice: neither differed from what the host had
+            // been told, so the host never learned the video had stopped and come back.
+            previewingObservation = view.previewLayer.observe(\.isPreviewing, options: [.new]) { [weak self] layer, change in
+                let isPreviewing = change.newValue ?? layer.isPreviewing
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { self?.reportPreviewing() }
+                    MainActor.assumeIsolated { self?.previewingChanged(to: isPreviewing, generation: generation) }
                 }
             }
             wireRotationIfPossible()
@@ -111,10 +116,19 @@ public struct CapturePreviewView: UIViewRepresentable {
             view = nil
         }
 
-        /// Tells the host the layer's state where it differs from what it was last told.
-        private func reportPreviewing() {
-            guard let view else { return }
-            let isPreviewing = view.previewLayer.isPreviewing
+        /// The current attachment, for a change's report made on another queue to carry back.
+        var attachmentGeneration: UInt64 { wiringGeneration }
+
+        /// The layer's `isPreviewing` changed to `isPreviewing` during the attachment numbered
+        /// `generation`. A change of an attachment since detached, or replaced, is dropped: it
+        /// says nothing about the layer attached now.
+        func previewingChanged(to isPreviewing: Bool, generation: UInt64) {
+            guard generation == wiringGeneration, view != nil else { return }
+            report(previewing: isPreviewing)
+        }
+
+        /// Tells the host a state where it differs from what it was last told.
+        private func report(previewing isPreviewing: Bool) {
             guard isPreviewing != reportedPreviewing else { return }
             reportedPreviewing = isPreviewing
             onPreviewingChange?(isPreviewing)
