@@ -237,9 +237,22 @@ open class PreviewOutput: VideoDataOutput, @unchecked Sendable {
     )
   }
 
+  /// The rotation this output's connection applies to the buffers it publishes now, in degrees
+  /// clockwise from the sensor's native orientation, or `nil` while it has no video connection
+  /// with a rotation coordinator installed (not attached, or attached a moment ago).
+  ///
+  /// For a reader that must draw over a preview what it found in a buffer: the preview layer's
+  /// connection shows the sensor's picture at an angle of its own
+  /// (`CapturePreviewView.onVideoRotationAngleChange`), and the difference between the two
+  /// (`rotationNeeded(horizonAngle:connectionAngle:)`, the preview's angle as the horizon's) is
+  /// how far a buffer must still be turned to lie as the preview does.
+  public var connectionVideoRotationAngle: CGFloat? {
+    rotationLock.withLock { rotationConnection }?.videoRotationAngle
+  }
+
   /// The rotation left to apply once a connection has applied `connectionAngle` of the
   /// `horizonAngle` the frames need, normalised to `0..<360`.
-  static func rotationNeeded(horizonAngle: CGFloat, connectionAngle: CGFloat) -> CGFloat {
+  public static func rotationNeeded(horizonAngle: CGFloat, connectionAngle: CGFloat) -> CGFloat {
     let remainder = (horizonAngle - connectionAngle).truncatingRemainder(dividingBy: 360)
     return remainder < 0 ? remainder + 360 : remainder
   }

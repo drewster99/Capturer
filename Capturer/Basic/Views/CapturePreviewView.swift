@@ -22,15 +22,24 @@ public struct CapturePreviewView: UIViewRepresentable {
     /// and a started one whose first frame the layer has not drawn yet, are `false`; a host that
     /// covers the preview while its session restarts lifts its cover on `true`.
     public var onPreviewingChange: (@MainActor (Bool) -> Void)?
+    /// Told the angle the layer shows the sensor's picture at
+    /// (`AVCaptureConnection.videoRotationAngle` of the layer's connection, degrees clockwise from
+    /// the sensor's native orientation) each time this view sets it: once when the camera is first
+    /// known, then whenever the device turns, on the main actor. Never told an angle the
+    /// connection refused. For a host that draws over the preview what it found in a video
+    /// buffer, which must know how the preview lies (`PreviewOutput.connectionVideoRotationAngle`).
+    public var onVideoRotationAngleChange: (@MainActor (CGFloat) -> Void)?
 
     public init(
         captureBody: CaptureBody,
         videoGravity: AVLayerVideoGravity = .resizeAspectFill,
-        onPreviewingChange: (@MainActor (Bool) -> Void)? = nil
+        onPreviewingChange: (@MainActor (Bool) -> Void)? = nil,
+        onVideoRotationAngleChange: (@MainActor (CGFloat) -> Void)? = nil
     ) {
         self.captureBody = captureBody
         self.videoGravity = videoGravity
         self.onPreviewingChange = onPreviewingChange
+        self.onVideoRotationAngleChange = onVideoRotationAngleChange
     }
 
     public func makeUIView(context: Context) -> _CapturePreviewUIView {
@@ -38,6 +47,7 @@ public struct CapturePreviewView: UIViewRepresentable {
         view.previewLayer.session = captureBody.session
         view.previewLayer.videoGravity = videoGravity
         context.coordinator.onPreviewingChange = onPreviewingChange
+        context.coordinator.onVideoRotationAngleChange = onVideoRotationAngleChange
         context.coordinator.attach(view: view, session: captureBody.session)
         return view
     }
@@ -48,6 +58,7 @@ public struct CapturePreviewView: UIViewRepresentable {
         }
         // The host's closure may have been made again with the view's new state.
         context.coordinator.onPreviewingChange = onPreviewingChange
+        context.coordinator.onVideoRotationAngleChange = onVideoRotationAngleChange
     }
 
     public static func dismantleUIView(_ uiView: _CapturePreviewUIView, coordinator: Coordinator) {
@@ -67,6 +78,7 @@ public struct CapturePreviewView: UIViewRepresentable {
         /// What the host was last told; nil until it has been told anything.
         private var reportedPreviewing: Bool?
         var onPreviewingChange: (@MainActor (Bool) -> Void)?
+        var onVideoRotationAngleChange: (@MainActor (CGFloat) -> Void)?
 
         /// Identifies the current attachment, so a device lookup still in flight when the
         /// view is detached (or re-attached) is discarded rather than wiring a stale
@@ -181,7 +193,7 @@ public struct CapturePreviewView: UIViewRepresentable {
                 previewLayer: layer
             )
             rotationCoordinator = coordinator
-            Self.apply(
+            apply(
                 angle: coordinator.videoRotationAngleForHorizonLevelPreview,
                 on: layer
             )
@@ -191,16 +203,23 @@ public struct CapturePreviewView: UIViewRepresentable {
             ) { [weak self] _, change in
                 guard let newAngle = change.newValue else { return }
                 Task { @MainActor in
-                    guard let layer = self?.view?.previewLayer else { return }
-                    Self.apply(angle: newAngle, on: layer)
+                    guard let self, let layer = self.view?.previewLayer else { return }
+                    self.apply(angle: newAngle, on: layer)
                 }
             }
         }
 
-        private static func apply(angle: CGFloat, on layer: AVCaptureVideoPreviewLayer) {
-            guard let connection = layer.connection,
-                  connection.isVideoRotationAngleSupported(angle) else { return }
+        private func apply(angle: CGFloat, on layer: AVCaptureVideoPreviewLayer) {
+            guard Self.set(angle: angle, on: layer.connection) else { return }
+            onVideoRotationAngleChange?(angle)
+        }
+
+        /// Sets the angle where the connection takes it, and says whether it did: the host is told
+        /// only an angle the layer really shows at.
+        static func set(angle: CGFloat, on connection: AVCaptureConnection?) -> Bool {
+            guard let connection, connection.isVideoRotationAngleSupported(angle) else { return false }
             connection.videoRotationAngle = angle
+            return true
         }
     }
 }
