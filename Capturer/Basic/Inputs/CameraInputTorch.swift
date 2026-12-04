@@ -60,6 +60,30 @@ extension CameraInput {
     device.torchMode == .on && device.isTorchActive
   }
 
+  /// The torch as the device says it is now (5.4.0).
+  public var torchState: TorchState {
+    TorchState(isAvailable: device.isTorchAvailable, isLit: isTorchLit)
+  }
+
+  /// Calls `handler` with the torch's state whenever the device changes whether its torch can be
+  /// used (`isTorchAvailable`: it went too hot, or the system took it) or whether it is lit
+  /// (`isTorchActive`, `torchMode`), on the thread the device changes it on (5.4.0). Key-value
+  /// observation, the platform's own notice of these: nothing is polled. Observing ends when the
+  /// returned token is released or `invalidate()` is called.
+  public func observeTorchState(_ handler: @escaping @Sendable (TorchState) -> Void) -> TorchStateObservation {
+    let device = self.device
+    let report: @Sendable () -> Void = { [weak self] in
+      guard let self else { return }
+      handler(self.torchState)
+    }
+    let tokens: [NSKeyValueObservation] = [
+      device.observe(\.isTorchAvailable, options: [.new]) { _, _ in report() },
+      device.observe(\.isTorchActive, options: [.new]) { _, _ in report() },
+      device.observe(\.torchMode, options: [.new]) { _, _ in report() },
+    ]
+    return TorchStateObservation(tokens: tokens)
+  }
+
   /// The camera's exposure now, read from the device.
   public func currentExposure() -> ExposureReading {
     let device = self.device
@@ -100,4 +124,38 @@ public struct ExposureReading: Equatable, Sendable {
   }
 
   static let referenceISO = 100.0
+}
+
+/// The torch as the device says it is (5.4.0).
+public struct TorchState: Equatable, Sendable {
+  /// Whether the torch can be used now: false while the device is too hot or the system holds it.
+  public let isAvailable: Bool
+  public let isLit: Bool
+
+  public init(isAvailable: Bool, isLit: Bool) {
+    self.isAvailable = isAvailable
+    self.isLit = isLit
+  }
+}
+
+/// Keeps a torch observation alive; releasing it, or `invalidate()`, ends it (5.4.0).
+public final class TorchStateObservation: @unchecked Sendable {
+  private var tokens: [NSKeyValueObservation]
+  private let lock = NSLock()
+
+  init(tokens: [NSKeyValueObservation]) {
+    self.tokens = tokens
+  }
+
+  public func invalidate() {
+    let ended = lock.withLock { () -> [NSKeyValueObservation] in
+      defer { tokens = [] }
+      return tokens
+    }
+    ended.forEach { $0.invalidate() }
+  }
+
+  deinit {
+    tokens.forEach { $0.invalidate() }
+  }
 }

@@ -112,6 +112,23 @@ public final class CaptureBodyWrapper: @unchecked Sendable {
       session.stopRunning()
     }
 
+    /// Runs `prelude`, then stops the session, as one step on `sessionQueue` (5.4.0): nothing
+    /// queued after this call can run between the two. A host turns the torch off here, so a
+    /// torch request queued before the stop cannot leave it lit once the session has stopped.
+    @discardableResult
+    public func stop<Result: Sendable>(after prelude: @Sendable () -> Result) -> Result {
+      let result = prelude()
+      stop()
+      return result
+    }
+
+    /// Runs `work` on `sessionQueue`, in order with every start, stop and configuration asked for
+    /// before and after it (5.4.0). For device work that must not race a session transition, such
+    /// as setting the torch; it must not block for long, since every transition waits behind it.
+    public func perform<Result: Sendable>(_ work: @Sendable () -> Result) -> Result {
+      work()
+    }
+
     /**
      Replaces the current input and adds the outputs, in one configuration.
 
@@ -225,6 +242,17 @@ public final class CaptureBodyWrapper: @unchecked Sendable {
 
   public func stop() async {
     await wrappedCaptureBody.stop()
+  }
+
+  /// See `CaptureBody.stop(after:)`.
+  @discardableResult
+  public func stop<Result: Sendable>(after prelude: @escaping @Sendable () -> Result) async -> Result {
+    await wrappedCaptureBody.stop(after: prelude)
+  }
+
+  /// See `CaptureBody.perform(_:)`.
+  public func perform<Result: Sendable>(_ work: @escaping @Sendable () -> Result) async -> Result {
+    await wrappedCaptureBody.perform(work)
   }
 
   public func batchAttaching(
