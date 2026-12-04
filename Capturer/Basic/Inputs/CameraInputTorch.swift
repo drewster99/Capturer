@@ -29,11 +29,22 @@ extension CameraInput {
   /// Turns the torch on at `level` (a share of its full power, held to 0...1 and never 0, which
   /// AVFoundation refuses), or off with nil.
   ///
-  /// Checks `hasTorch`, `isTorchModeSupported` and `isTorchAvailable` first, and releases the
-  /// configuration lock on every path: setting an unchecked torch mode raises an exception.
+  /// Checks the device's connection, `hasTorch`, `isTorchModeSupported` for the mode being set and
+  /// `isTorchAvailable` under the configuration lock immediately before every setter, and releases
+  /// the lock on every path: setting an unchecked torch mode raises an exception. Off is `.applied`
+  /// only where the torch is off already or its setter ran.
   public func setTorch(level: Float?) -> TorchOutcome {
-    let device = self.device
-    guard hasUsableTorch else { return .noTorch }
+    Self.setTorch(level: level, on: device)
+  }
+
+  /// `setTorch(level:)` on any device that configures a torch: the AVCaptureDevice, or a test's.
+  ///
+  /// Taking the configuration lock can wait, and the device can change meanwhile (disconnected,
+  /// a mode no longer supported, its torch withdrawn when hot), so everything the header asks of a
+  /// mutation is asked again under the lock, immediately before each setter, the recovering Off
+  /// included (5.5.0). The checks before the lock only spare taking it for nothing.
+  static func setTorch(level: Float?, on device: some TorchConfiguringDevice) -> TorchOutcome {
+    guard device.hasTorch, device.isTorchModeSupported(.on) else { return .noTorch }
     // A device that has gone (an external camera unplugged) takes no configuration (5.4.1).
     guard device.isConnected else { return .unavailable }
     if level != nil, !device.isTorchAvailable { return .unavailable }
@@ -43,18 +54,36 @@ extension CameraInput {
       return .refused(String(describing: error))
     }
     defer { device.unlockForConfiguration() }
-    guard let level else {
-      if device.isTorchModeSupported(.off) { device.torchMode = .off }
-      return .applied
-    }
+    guard let level else { return turnOffUnderLock(device) }
+    if let refusal = refusalToSet(.on, on: device) { return refusal }
     do {
-      try device.setTorchModeOn(level: Self.clampedTorchLevel(level))
+      try device.setTorchModeOn(level: clampedTorchLevel(level))
       return .applied
     } catch {
-      // Overheating answers here. Off, so the torch is never left in a state nobody asked for.
-      if device.isTorchModeSupported(.off) { device.torchMode = .off }
+      // Overheating answers here. Off, so the torch is never left in a state nobody asked for;
+      // that Off is checked as any mutation is.
+      _ = turnOffUnderLock(device)
       return .refused(String(describing: error))
     }
+  }
+
+  /// Why `mode` cannot be set on `device` now, or nil where it can: asked under the lock.
+  private static func refusalToSet(_ mode: AVCaptureDevice.TorchMode, on device: some TorchConfiguringDevice) -> TorchOutcome? {
+    guard device.isConnected else { return .unavailable }
+    guard device.hasTorch, device.isTorchModeSupported(mode) else { return .noTorch }
+    guard device.isTorchAvailable else { return .unavailable }
+    return nil
+  }
+
+  /// Off, under the lock: applied only where the device is off already or the setter ran, never
+  /// where an Off that cannot be set leaves the torch as it was.
+  private static func turnOffUnderLock(_ device: some TorchConfiguringDevice) -> TorchOutcome {
+    if let refusal = refusalToSet(.off, on: device) {
+      return device.isConnected && device.torchMode == .off ? .applied : refusal
+    }
+    if device.torchMode == .off { return .applied }
+    device.turnTorchOff()
+    return .applied
   }
 
   /// Whether the torch is lit now, as the device says.
@@ -82,6 +111,20 @@ extension CameraInput {
       device.observe(\.isTorchAvailable, options: [.new]) { _, _ in report() },
       device.observe(\.isTorchActive, options: [.new]) { _, _ in report() },
       device.observe(\.torchMode, options: [.new]) { _, _ in report() },
+    ]
+    return TorchStateObservation(tokens: tokens)
+  }
+
+  /// Calls `handler` whenever the device changes whether its torch can be used or is lit, reading
+  /// nothing of the device on the thread the change arrives on (5.5.0): the host reads the state
+  /// where it does its device work (`torchState`, on its session's executor). Observing ends when
+  /// the returned token is released or `invalidate()` is called.
+  public func observeTorchStateChanges(_ handler: @escaping @Sendable () -> Void) -> TorchStateObservation {
+    let device = self.device
+    let tokens: [NSKeyValueObservation] = [
+      device.observe(\.isTorchAvailable, options: []) { _, _ in handler() },
+      device.observe(\.isTorchActive, options: []) { _, _ in handler() },
+      device.observe(\.torchMode, options: []) { _, _ in handler() },
     ]
     return TorchStateObservation(tokens: tokens)
   }
@@ -164,4 +207,23 @@ public final class TorchStateObservation: @unchecked Sendable {
   deinit {
     tokens.forEach { $0.invalidate() }
   }
+}
+
+/// What configuring a torch reads and calls on a capture device: `AVCaptureDevice` itself, or a
+/// test's device that changes under the configuration lock as a real one can.
+protocol TorchConfiguringDevice: AnyObject {
+  var hasTorch: Bool { get }
+  var isConnected: Bool { get }
+  var isTorchAvailable: Bool { get }
+  var torchMode: AVCaptureDevice.TorchMode { get }
+  func isTorchModeSupported(_ torchMode: AVCaptureDevice.TorchMode) -> Bool
+  func lockForConfiguration() throws
+  func unlockForConfiguration()
+  func setTorchModeOn(level torchLevel: Float) throws
+  /// `torchMode = .off`.
+  func turnTorchOff()
+}
+
+extension AVCaptureDevice: TorchConfiguringDevice {
+  func turnTorchOff() { torchMode = .off }
 }
