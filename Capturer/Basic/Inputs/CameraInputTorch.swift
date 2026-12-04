@@ -34,6 +34,8 @@ extension CameraInput {
   public func setTorch(level: Float?) -> TorchOutcome {
     let device = self.device
     guard hasUsableTorch else { return .noTorch }
+    // A device that has gone (an external camera unplugged) takes no configuration (5.4.1).
+    guard device.isConnected else { return .unavailable }
     if level != nil, !device.isTorchAvailable { return .unavailable }
     do {
       try device.lockForConfiguration()
@@ -96,10 +98,14 @@ extension CameraInput {
   /// The smallest level the torch is set to: AVFoundation refuses 0 for "on".
   static let smallestTorchLevel: Float = 0.01
 
+  /// The level handed to `setTorchModeOn(level:)`: strictly above 0 and at most 1, as the header
+  /// requires (anything else raises NSInvalidArgumentException, which Swift cannot catch). A full
+  /// torch is asked for as `AVCaptureDevice.maxAvailableTorchLevel`, the sentinel for "as much as
+  /// is allowed now": a hot device lowers what it allows, and 1.0 is then refused (5.4.1).
   static func clampedTorchLevel(_ level: Float) -> Float {
     guard level.isFinite else { return smallestTorchLevel }
-    // `maxAvailableTorchLevel` is a sentinel meaning "as much as allowed now", not 1.
-    return min(max(level, smallestTorchLevel), 1)
+    if level >= 1 { return AVCaptureDevice.maxAvailableTorchLevel }
+    return max(level, smallestTorchLevel)
   }
 }
 

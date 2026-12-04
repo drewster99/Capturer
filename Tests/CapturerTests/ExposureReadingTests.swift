@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 
 @testable import Capturer
@@ -28,7 +29,8 @@ final class ExposureReadingTests: XCTestCase {
   func testTorchLevelIsHeldToAnAcceptedRange() {
     XCTAssertEqual(CameraInput.clampedTorchLevel(0), CameraInput.smallestTorchLevel)
     XCTAssertEqual(CameraInput.clampedTorchLevel(.nan), CameraInput.smallestTorchLevel)
-    XCTAssertLessThanOrEqual(CameraInput.clampedTorchLevel(5), 1)
+    // 5.4.1: a full torch is the header's sentinel "as much as allowed now", which it accepts.
+    XCTAssertEqual(CameraInput.clampedTorchLevel(5), AVCaptureDevice.maxAvailableTorchLevel)
     XCTAssertEqual(CameraInput.clampedTorchLevel(0.4), 0.4)
   }
 }
