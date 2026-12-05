@@ -61,6 +61,35 @@ extension CameraInput {
     return .init(input: input)
   }
 
+  /// The back camera that switches lenses by itself as the Camera app does: the triple camera,
+  /// else the dual wide, else the dual, else the wide angle. A virtual device's zoom of 1 is its
+  /// widest lens (the ultra wide), so its zoom is set to its first switch-over factor: the wide
+  /// angle's field of view, the same framing as the wide angle alone, with iOS free to move to
+  /// the ultra wide's macro focus when the subject is close.
+  public static func combinedBackDevice() throws -> CameraInput {
+    let discoverySession = AVCaptureDevice.DiscoverySession(
+      deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera],
+      mediaType: .video,
+      position: .back)
+    guard let device = discoverySession.devices.first else {
+      throw Error.couldNotFindCamera
+    }
+    let input = CameraInput(input: try AVCaptureDeviceInput(device: device))
+    try input.setWideAngleFraming()
+    return input
+  }
+
+  /// Sets a virtual device's zoom to its first switch-over factor, the wide angle's framing;
+  /// nothing for a single camera. A change of the active format (a session preset, a frame rate
+  /// that needs another format) puts the zoom back to 1, so call again after one.
+  public func setWideAngleFraming() throws {
+    guard let wideAngleZoom = device.virtualDeviceSwitchOverVideoZoomFactors.first?.doubleValue else { return }
+    try device.lockForConfiguration()
+    defer { device.unlockForConfiguration() }
+    device.videoZoomFactor = min(max(CGFloat(wideAngleZoom), device.minAvailableVideoZoomFactor),
+                                 device.maxAvailableVideoZoomFactor)
+  }
+
   /// Runs the camera at `framesPerSecond`.
   ///
   /// The active format is kept when it can deliver that rate and fits `maximumDimensions`. When
